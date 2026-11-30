@@ -13,7 +13,6 @@ authors = [{ name = "EricScottLin", email = "EricScottLin@users.noreply.github.c
 keywords = ["nonebot", "nonebot2", "plugin", "onebot", "qq", "lyric", "lyrics", "接歌词", "歌词接龙"]
 classifiers = [
     "Development Status :: 4 - Beta",
-    "Framework :: NoneBot",
     "Intended Audience :: End Users/Desktop",
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
