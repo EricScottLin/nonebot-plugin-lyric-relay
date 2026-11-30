@@ -71,6 +71,13 @@ class Config(BaseModel):
     lyric_relay_enabled: bool = Field(
         default=True, description="插件总开关（按群开关之外的总闸）"
     )
+    lyric_relay_echo_emoji: bool = Field(
+        default=True,
+        description=(
+            "接龙时回带对方消息首尾的 emoji（「🎶如果你不爱我🎶」→ 接的下一句也带 🎶），"
+            "一来一回更像对唱。首尾各最多 4 个 emoji 字符。"
+        ),
+    )
     lyric_relay_auto_reply: bool = Field(
         default=True, description="识别到歌词后是否自动接下一句"
     )

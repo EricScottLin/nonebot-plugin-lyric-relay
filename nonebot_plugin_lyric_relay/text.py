@@ -72,6 +72,49 @@ def _strip_paired_quotes(text: str) -> str:
     return text
 
 
+# 单个 emoji 字符（用于识别首尾装饰：「🎶如果你不爱我🎶」）
+_EMOJI_CHAR = re.compile(
+    "[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\u3030\u303D\u3297\u3299\uFE0F]"
+)
+_EMOJI_DECOR_MAX = 4  # 首尾各最多回带这么多个 emoji 字符，防止被刷屏
+
+
+def emoji_decor(text: str) -> tuple[str, str]:
+    """取一条消息**首尾**的 emoji 装饰，返回 ``(前缀, 后缀)``。
+
+    群友唱歌常带装饰：「🎶如果你不爱我🎶」。bot 接下一句时照着带上同样的装饰，
+    一来一回才像在对唱。
+    """
+    s = (text or "").strip()
+    i = 0
+    while i < len(s) and _EMOJI_CHAR.match(s[i]):
+        i += 1
+    prefix = s[:i][:_EMOJI_DECOR_MAX]
+    j = len(s)
+    while j > i and _EMOJI_CHAR.match(s[j - 1]):
+        j -= 1
+    suffix = s[j:][:_EMOJI_DECOR_MAX]
+    return prefix, suffix
+
+
+def at_others(segments, self_id) -> bool:
+    """这些消息段里有没有 @ 别人（不是 bot 自己）。
+
+    群友 @ 别的 bot / @ 某个人 时，那是在说话，不是在唱歌：
+    2026-11-30 线上有人 `@自动清零bot 一年又过去了`，被当成歌词接了下一句。
+    @ 全体成员也算「跟人说话」。
+    """
+    self_id = str(self_id or "")
+    for seg in segments or []:
+        if getattr(seg, "type", "") != "at":
+            continue
+        data = getattr(seg, "data", None) or {}
+        qq = str(data.get("qq") or "")
+        if qq and qq != self_id:
+            return True
+    return False
+
+
 def clean_text(text: str) -> str:
     """去掉行首装饰、成对引号、收尾符号与 emoji，保留原文用词。"""
     text = _strip_paired_quotes(_strip_emoji(text or ""))

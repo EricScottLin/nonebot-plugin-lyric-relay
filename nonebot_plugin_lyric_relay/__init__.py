@@ -8,8 +8,7 @@
   bot 继续往下接，不会突然换歌；接的时候**只发下一句**，不带歌名；
 - **对唱**：一句一句轮流发也能接 —— 窗口内会把上一条（别人发的）拼进候选；
 - **查歌**：``/什么歌 <歌词片段>``（别名 ``/歌词``）直接回答这是哪首歌；
-- **按群开关**（可选）：默认全群可用；设 ``lyric_relay_per_group_switch=true``
-  后群管用 ``/歌词开关 on|off`` 单独开关。
+- **按群开关**：默认关闭，群管发 ``/开启 歌词`` 打开（``/本群功能`` 查看）。
 
 判定分两层：先按「歌词长什么样」做本地版式闸门（长度/分行/押韵/口语词），
 再把拿不准的交给模型确认；确认是歌词后，再用曲库（lrclib 为主，网易云搜索兜底）
@@ -42,17 +41,17 @@ from .relay import RelayEngine, plan_text, render, render_title_only  # noqa: E4
 from .search import SearchContext, search  # noqa: E402
 from .state import RelayStore  # noqa: E402
 from .store import IndexStore  # noqa: E402
-from .text import clean_text, is_noise, lyric_lines  # noqa: E402
+from .text import at_others, clean_text, emoji_decor, is_noise, lyric_lines  # noqa: E402
 
 __plugin_meta__ = PluginMetadata(
     name="歌词接龙",
     description="群友发歌词，机器人接下一句；也可用 /什么歌 查这是哪首歌",
     usage="""\
 （无需命令：群里发一句歌词，bot 认出歌名后自动接下一句；
-  @机器人 发歌词、或引用 bot 接的那句再 @机器人，也会接）
+  @机器人 发歌词、或引用一句歌词再 @机器人，也会接）
 /什么歌 <歌词片段>      查这句是哪首歌（也可直接给歌名）
 /歌词 <歌词片段>        同上（别名）
-/歌词开关 on|off        按群开关（需 lyric_relay_per_group_switch=true，群管可用）""",
+/本群功能               开关「歌词接龙」（默认关闭，群管用 /开启 歌词 打开）""",
     type="application",
     homepage="https://github.com/EricScottLin/nonebot-plugin-lyric-relay",
     config=Config,
@@ -64,11 +63,7 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def _ai_value(name: str) -> str:
-    """读可选的通用模型配置（``llm_api_base`` / ``llm_api_key`` / ``llm_model``）。
-
-    留空就用插件自己的 ``lyric_relay_llm_*``；两边都没配且开了
-    ``lyric_relay_use_llm`` 时，判定会退回纯本地规则。
-    """
+    """取 qqbot_ai 的同名配置（插件未加载或没配就用空串）。"""
     try:
         return str(getattr(get_driver().config, name, "") or "")
     except Exception:  # noqa: BLE001
@@ -89,9 +84,9 @@ index_store = IndexStore(DATA_DIR / "library.json")
 index_store.load_into(library.index)
 
 judge = LLMJudge(
-    api_base=plugin_config.lyric_relay_llm_api_base or _ai_value("llm_api_base"),
-    api_key=plugin_config.lyric_relay_llm_api_key or _ai_value("llm_api_key"),
-    model=plugin_config.lyric_relay_llm_model or _ai_value("llm_model"),
+    api_base=plugin_config.lyric_relay_llm_api_base or _ai_value("qqbot_ai_api_base"),
+    api_key=plugin_config.lyric_relay_llm_api_key or _ai_value("qqbot_ai_api_key"),
+    model=plugin_config.lyric_relay_llm_model or _ai_value("qqbot_ai_model"),
     timeout=plugin_config.lyric_relay_llm_timeout_seconds,
     max_tokens=plugin_config.lyric_relay_llm_max_tokens,
     batch_size=plugin_config.lyric_relay_llm_batch_size,
@@ -143,12 +138,22 @@ def _enabled(group_id: int) -> bool:
 
 # ---------------------------------------------------------------- 自然触发
 async def _relay_rule(event: GroupMessageEvent) -> bool:
-    """只处理：本群已开启 + 纯文本 + 不像命令 + 不是噪音。"""
+    """只处理：本群已开启 + 纯文本 + 不像命令 + 不是噪音 + 不是在 @ 别人。"""
     if not _enabled(event.group_id):
         return False
     if not _text_of(event):
         return False
+    if _mentions_others(event):
+        return False
     return True
+
+
+def _mentions_others(event: MessageEvent) -> bool:
+    """这条消息有没有 @ 别人（见 :func:`at_others`）。"""
+    try:
+        return at_others(event.get_message(), getattr(event, "self_id", ""))
+    except Exception:  # noqa: BLE001 —— 取不到就按没有处理
+        return False
 
 
 def _text_of(event: MessageEvent) -> str:
@@ -231,6 +236,10 @@ async def _handle_relay(bot: Bot, event: GroupMessageEvent) -> None:
     typed = _text_of(event)
     if not typed:
         return
+    # 原文（保留 emoji）：reply 回带装饰时用
+    raw_text = "".join(
+        str(seg.data.get("text") or "") for seg in event.get_message() if seg.type == "text"
+    )
     # 命令（/xxx）不参与接龙
     if typed.startswith(("/", "／")):
         return
@@ -288,6 +297,12 @@ async def _handle_relay(bot: Bot, event: GroupMessageEvent) -> None:
     if not plugin_config.lyric_relay_auto_reply:
         return
     reply = render(outcome.hit, plugin_config.lyric_relay_reply_mode)
+    if reply and plugin_config.lyric_relay_echo_emoji:
+        # 对方带 emoji 唱歌（「🎶如果你不爱我🎶」）时，接的下一句也带上同样的装饰，
+        # 一来一回才像在对唱。取原文（_text_of 已经把 emoji 清掉了）。
+        prefix, suffix = emoji_decor(raw_text)
+        if prefix or suffix:
+            reply = f"{prefix}{reply}{suffix}"
     if reply:
         await relay.finish(MessageSegment.reply(event.message_id) + MessageSegment.text(reply))
 
@@ -462,35 +477,6 @@ def _render_song(hit) -> str:
 
 # ---------------------------------------------------------------- 生命周期
 _driver = get_driver()
-
-
-switch_cmd = on_command(
-    "歌词开关", aliases={"接龙开关"}, priority=61, block=True,
-    rule=Rule(lambda event: isinstance(event, GroupMessageEvent)),
-)
-
-
-@switch_cmd.handle()
-async def _handle_switch(bot: Bot, event: GroupMessageEvent, arg: Message = CommandArg()) -> None:
-    """按群开关（仅在 lyric_relay_per_group_switch=true 时可用）。"""
-    if not plugin_config.lyric_relay_per_group_switch:
-        await switch_cmd.finish(
-            "按群开关没启用（lyric_relay_per_group_switch=false）：本群跟随总开关，"
-            "要让每个群单独开关，请让 bot 主人在 .env 里打开它。"
-        )
-    if not _is_admin(bot, event):
-        await switch_cmd.finish("只有群主/管理员能改这个开关。")
-    word = arg.extract_plain_text().strip().lower()
-    if word in ("on", "开", "开启", "1", "true", "打开"):
-        features.set_enabled(event.group_id, True)
-        await switch_cmd.finish("本群「歌词接龙」已开启。")
-    if word in ("off", "关", "关闭", "0", "false", "关掉"):
-        features.set_enabled(event.group_id, False)
-        await switch_cmd.finish("本群「歌词接龙」已关闭。")
-    now = "开启" if features.is_enabled(event.group_id) else "关闭"
-    await switch_cmd.finish(
-        f"本群「歌词接龙」当前是{now}。用法：/歌词开关 on  或  /歌词开关 off"
-    )
 
 
 def _save_index() -> None:

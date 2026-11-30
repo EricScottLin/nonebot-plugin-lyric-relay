@@ -295,7 +295,6 @@ class TestSearch(unittest.TestCase):
         self.assertEqual(hit.song.title, "小幸运")
         self.assertEqual(hit.next_line, "我听见远方下课钟声响起")
 
-    @unittest.skipUnless(text.to_simplified_available(), "未安装 opencc，跳过繁简用例")
     def test_traditional_lyrics_match_simplified_input(self):
         """lrclib 的歌词多是繁体，群友打简体也要能接（繁简互通）。"""
         class TradLibrary(FakeLibrary):
@@ -704,6 +703,58 @@ class TestRelayContinuation(unittest.TestCase):
         second = asyncio.run(engine.handle(1, "有点愚蠢有点认真", "u2", ts=112.0))
         self.assertTrue(second.replied, second)
         self.assertEqual(second.hit.next_line, "也会紧张的慌了心神，")
+
+    def test_half_line_clause_matches(self):
+        """只唱半句也要能定位到那一行（2026-11-30 线上《全是爱》）。
+
+        「痴情不是罪过」是「痴情不是罪过 忘情不是洒脱」的前半句：整行比相似度
+        只有 0.5 左右，永远过不了阈值 —— 表现就是「一会接得上、一会接不上」。
+        """
+        lines = ["如果你不爱我 就把我的心还我", "如果你还爱我 就什么话都别说",
+                 "就跟我一路狂奔 就不要想太多", "痴情不是罪过 忘情不是洒脱"]
+        self.assertEqual(search.clause_hits(text.normalize("如果你不爱我"), lines), 0)
+        self.assertEqual(search.clause_hits(text.normalize("就什么话都别说"), lines), 1)
+        self.assertEqual(search.clause_hits(text.normalize("痴情不是罪过"), lines), 3)
+        # 不在歌里的闲聊不能被「半句」规则接住
+        self.assertIsNone(search.clause_hits(text.normalize("今天天气不错"), lines))
+        # 多段输入不走半句规则（有行序校验）
+        self.assertIsNone(search.clause_hits("如果你不爱我\n痴情不是罪过", lines))
+
+    def test_decorated_half_lines_continue(self):
+        """带 emoji 的半句歌词：冷启动 + 连续对唱都要接上（2026-11-30 线上）。"""
+        lines = ["如果你不爱我 就把我的心还我", "如果你还爱我 就什么话都别说",
+                 "就跟我一路狂奔 就不要想太多", "痴情不是罪过 忘情不是洒脱"]
+        lib = FakeLibrary(
+            {"全是爱|凤凰传奇": lines},
+            netease={"如果你不爱我": [library.Song(id="1", title="全是爱",
+                                                   artist="凤凰传奇", source="netease")]},
+        )
+        engine = relay.RelayEngine(make_config(lyric_relay_cooldown=45), lib,
+                                   FakeJudge({}, {}), state.RelayStore())
+        # 冷启动：第一次见这首歌，关键词里带 emoji 也要能搜到
+        first = asyncio.run(engine.handle(1, "🎶如果你不爱我🎶", "u1", ts=100.0))
+        self.assertTrue(first.replied, first)
+        self.assertEqual(first.hit.next_line, "如果你还爱我 就什么话都别说")
+        # 窗口内接着唱半句
+        second = asyncio.run(engine.handle(1, "🎶就什么话都别说🎶", "u1", ts=113.0))
+        self.assertTrue(second.replied, second)
+        self.assertEqual(second.hit.next_line, "就跟我一路狂奔 就不要想太多")
+
+    def test_emoji_decor(self):
+        """首尾 emoji 装饰：接龙时照着回带。"""
+        self.assertEqual(text.emoji_decor("🎶如果你不爱我🎶"), ("🎶", "🎶"))
+        self.assertEqual(text.emoji_decor("如果你不爱我"), ("", ""))
+        self.assertEqual(text.emoji_decor("🎶🎶你好✨"), ("🎶🎶", "✨"))
+        self.assertEqual(text.emoji_decor("✨"), ("✨", ""))  # 首尾同一个不会重复算
+
+    def test_at_others_not_lyric(self):
+        """@ 别人（别的 bot / 群友 / 全体）＝在跟人说话，不是发歌词。"""
+        at = lambda qq: type("S", (), {"type": "at", "data": {"qq": qq}})()
+        txt = lambda t: type("S", (), {"type": "text", "data": {"text": t}})()
+        self.assertFalse(text.at_others([txt("一年又过去了")], "999"))
+        self.assertFalse(text.at_others([at("999"), txt("唱歌")], "999"))
+        self.assertTrue(text.at_others([at("12345"), txt("一年又过去了")], "999"))
+        self.assertTrue(text.at_others([at("all"), txt("开会了")], "999"))
 
     def test_quoted_other_message_is_context_not_content(self):
         """引用了别人的歌词、自己只打了句聊天：不接（2026-11-30 线上）。

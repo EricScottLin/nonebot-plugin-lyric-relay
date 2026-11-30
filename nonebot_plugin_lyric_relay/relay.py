@@ -682,7 +682,11 @@ class RelayEngine:
             return None
         # 搜索词用**原文**：英文靠空格分词（"ifihadmylife" 搜不到歌），
         # 中文有没有空格都能搜到。
-        keyword = " ".join(f.text for f in frags if f.text).strip()[:60] or text_norm
+        # 搜索词用**去掉装饰**的原文：群友常带 emoji（「🎶如果你不爱我🎶」），
+        # 带着 emoji 去网易云搜多半搜不到，这是「第一次见这首歌接不上」的原因之一。
+        keyword = (
+            " ".join(clean_text(f.text) for f in frags if f.text).strip()[:60] or text_norm
+        )
 
         # a) 本地索引里已经有这句（之前接过这首歌）→ 零网络，但也要过保守复核
         #    （「誰も知らない」能被《知らない》里单独一行「知らない」以 0.83 命中，

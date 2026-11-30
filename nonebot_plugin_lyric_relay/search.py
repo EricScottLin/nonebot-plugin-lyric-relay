@@ -75,6 +75,31 @@ def similarity(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, a, b, autojunk=False).ratio()
 
 
+# 「只记得半句」的兜底分：整段是某一行某个分句的连续子串时给这个分。
+# 不能给 1.0（它确实只是半句），但要高过接龙阈值（默认 0.78）。
+_SUBSTR_SCORE = 0.86
+_CLAUSE_SPLIT = re.compile(r"[\s,，、/|·…—~～]+")
+
+
+def clause_hits(text_norm: str, lines: list[str]) -> Optional[int]:
+    """输入是不是某一行的**某个分句**（连续子串），返回行号。
+
+    群友常只唱半句：「如果你不爱我」对上「如果你不爱我 就把我的心还我」。
+    整行比相似度会被长行稀释到 0.5 上下，永远过不了阈值 —— 这是「一会接得上、
+    一会接不上」的主要来源。整段落在某个分句里是强证据，按 _SUBSTR_SCORE 计分。
+
+    只在单段输入（一次一句）时用：多段拼接有自己的行序校验，不走这条。
+    """
+    if not text_norm or "\n" in text_norm or len(text_norm) < 4:
+        return None
+    for idx, line in enumerate(lines):
+        for clause in _CLAUSE_SPLIT.split(line or ""):
+            clause_norm = normalize(clause)
+            if len(clause_norm) >= 3 and text_norm in clause_norm:
+                return idx
+    return None
+
+
 def best_window(text_norm: str, lines: list[str], max_window: int = 3) -> tuple[float, int, int]:
     """在一首歌的歌词里滑窗，找与 ``text_norm`` 最像的连续行。
 
@@ -108,6 +133,11 @@ def best_window(text_norm: str, lines: list[str], max_window: int = 3) -> tuple[
             score = similarity(text_norm, chunk)
             if score > best[0]:
                 best = (score, start, start + size - 1)
+    # 半句兜底：整段是某行某个分句的连续子串（「痴情不是罪过」↔「痴情不是罪过 忘情不是洒脱」）
+    if best[0] < _SUBSTR_SCORE:
+        idx = clause_hits(text_norm, lines)
+        if idx is not None:
+            best = (_SUBSTR_SCORE, idx, idx)
     partial = _partial_window(text_norm, norm_lines, max_window)
     if partial is not None and partial[0] > best[0]:
         best = partial
