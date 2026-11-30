@@ -271,11 +271,6 @@ python -m unittest discover -s tests
 
 测试共 62 个，全部离线：不联网、不依赖 NoneBot 运行时，用 `FakeLibrary` 和 `FakeJudge` 注入假曲库与假模型，覆盖文本归一化、版式闸门、押韵、匹配与阈值、接龙引擎（连续接窗口、冷却、防刷屏）、引用消息处理和模型输出解析。押韵判断优先用 `pypinyin`（插件依赖里已包含），没装时退回内置常用字韵母表；再装 `opencc-python-reimplemented` 可以做更精确的繁简转换（可缺省）。没装 opencc 时那条繁简用例会自动跳过，其余照常跑。
 
-## 发布
-
-发版流程（改版本号 → 构建 → `twine check` → 上传 PyPI → 验证 → 打 tag）见 [RELEASING.md](RELEASING.md)，
-一键脚本是 `./scripts/release.sh <版本号>`。常见坑（国内镜像延迟、classifier 不合法、版本重复）在里面都有表。
-
 ## 致谢
 
 感谢 NoneBot2 与 OneBot v11 提供的基础设施，感谢 lrclib.net 和网易云音乐提供可用的公开歌词与搜索接口，感谢 pypinyin、opencc-python-reimplemented 等开源项目，也感谢所有反馈误接、漏接案例的使用者。
