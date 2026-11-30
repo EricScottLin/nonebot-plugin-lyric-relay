@@ -2,7 +2,8 @@
 
 群友发一句歌词，机器人认出是哪首歌，接着唱下一句 —— 基于 NoneBot2 + OneBot v11 的群聊歌词接龙插件。
 
-[![PyPI](https://img.shields.io/badge/PyPI-nonebot--plugin--lyric--relay-blue.svg)](https://pypi.org/project/nonebot-plugin-lyric-relay/)
+[![PyPI](https://img.shields.io/pypi/v/nonebot-plugin-lyric-relay.svg)](https://pypi.org/project/nonebot-plugin-lyric-relay/)
+[![Downloads](https://img.shields.io/pypi/dm/nonebot-plugin-lyric-relay.svg)](https://pypi.org/project/nonebot-plugin-lyric-relay/)
 [![Python](https://img.shields.io/badge/Python-%3E%3D3.10-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![NoneBot2](https://img.shields.io/badge/NoneBot2-2.x-blueviolet.svg)](https://nonebot.dev/)
@@ -59,19 +60,23 @@
 - **可选 LLM**：显式打开后才启用，且只在本地版式分极低、曲库也没有证据时兜底；模型给的歌名仍要回曲库验证。
 - **lrclib + 网易云双源**：lrclib 为主（免费、无需 Key），网易云公开接口按内容搜索兜底，覆盖 lrclib 没收录的歌。
 - **按群开关（可选）**：默认装上就全群可用；需要按群控制时打开按群开关，群管用 `/歌词开关 on|off` 单独切换。
-- **可离线单测**：61 个单元测试不联网、不依赖 NoneBot 运行时，用假曲库和假模型注入。
+- **可离线单测**：62 个单元测试不联网、不依赖 NoneBot 运行时，用假曲库和假模型注入。
 
 ## 快速开始
 
 ### 安装
 
-PyPI 上架后，可以用 NoneBot CLI 安装：
+已发布到 PyPI：<https://pypi.org/project/nonebot-plugin-lyric-relay/>
 
 ```bash
+# 推荐：用 NoneBot CLI 安装（会自动写进 pyproject.toml 的 [tool.nonebot]）
 nb plugin install nonebot-plugin-lyric-relay
+
+# 或者直接 pip 安装
+pip install nonebot-plugin-lyric-relay
 ```
 
-现在也可以直接从 GitHub 安装：
+装最新开发版（GitHub main）：
 
 ```bash
 pip install git+https://github.com/EricScottLin/nonebot-plugin-lyric-relay.git
