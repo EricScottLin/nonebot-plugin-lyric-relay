@@ -598,29 +598,38 @@ class RelayEngine:
         而歌词片段的空耳/少了标点通常也能到 0.8 以上。
         版式分已经很高（>= obvious 档）的不做这层限制，否则会误伤正常歌词。
         """
-        if shape_score >= 0.5:
-            return True
         import re as _re
 
         text = (raw or "").strip()
         if not text:
             return True
+        cjk = [ch for ch in text if _CJK_CHAR.match(ch)]
+        # 硬规则（不受版式分影响）：用户这句有中文，命中的歌词行一个字中文都没有，
+        # 那不可能是在唱这句 —— 「一回网易云房间就是beautiful world」命中
+        # 《Beautiful World》的英文行「Beautiful world」（2026-12-01 线上）。
+        if len(cjk) >= 2 and not any(_CJK_CHAR.match(ch) for ch in (line or "")):
+            return False
+        if shape_score >= 0.5:
+            return True
+
+        # 内容词/字要**按语种分别**覆盖：以前只要句子里有 2 个英文词就只查英文，
+        # 中文部分被整段忽略（上面那条例子就是这么漏过去的）。
+        ok = True
         # 英文：词覆盖。两处放宽（都是群友写歌词的常态，不是放水）：
         # - 数字也算词：歌词里是 seventy，群友常写 70；
         # - 允许词形变化：loving ↔ lovin'、darling ↔ darlin'（歌词库常缩写）。
         words = [w for w in _re.findall(r"[a-z0-9']+", text.lower()) if len(w) > 1]
-        if words and len(words) >= 2:
+        if len(words) >= 2:
             line_words = set(_re.findall(r"[a-z0-9']+", (line or "").lower()))
             covered = sum(1 for w in words if _word_covered(w, line_words))
-            return covered / len(words) >= 0.85
+            ok = ok and covered / len(words) >= 0.85
         # 中日文：字覆盖（假名也算字 —— 日文歌词「誰も知らない」里假名是关键内容，
         # 只数汉字会得到「二人」这种碎片，覆盖度算出来毫无意义）
-        chars = [ch for ch in text if _CJK_CHAR.match(ch)]
-        if chars:
+        if len(cjk) >= 2:
             line_chars = set(ch for ch in (line or "") if _CJK_CHAR.match(ch))
-            covered = sum(1 for ch in chars if ch in line_chars)
-            return covered / len(chars) >= 0.85
-        return True
+            covered = sum(1 for ch in cjk if ch in line_chars)
+            ok = ok and covered / len(cjk) >= 0.85
+        return ok
 
     def _local_exact_hit(self, frags: list[Fragment]) -> Optional[Hit]:
         """本地歌词索引里的精确命中（之前接过这首歌就零网络可接）。

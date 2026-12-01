@@ -717,6 +717,27 @@ class TestRelayContinuation(unittest.TestCase):
         self.assertTrue(second.replied, second)
         self.assertEqual(second.hit.next_line, "也会紧张的慌了心神，")
 
+    def test_mixed_chat_sentence_not_matched_to_english_line(self):
+        """中文句子里的英文片段，不能拿去匹配纯英文歌词行（2026-12-01 线上）。
+
+        「一回网易云房间就是beautiful world」命中了《Beautiful World》的英文行
+        「Beautiful world」并接出「Beautiful boy」。根因是覆盖率复核：
+        只要句子里有 ≥2 个英文词就只算英文覆盖，中文部分整段没查。
+        """
+        lines = ["Beautiful world", "Beautiful boy"]
+        lib = FakeLibrary(
+            {"Beautiful World|X": lines},
+            netease={"一回网易云房间就是beautiful world": [
+                library.Song(id="1", title="Beautiful World", artist="X", source="netease")]},
+        )
+        engine = relay.RelayEngine(make_config(lyric_relay_cooldown=0), lib,
+                                   FakeJudge({}, {}), state.RelayStore())
+        chat = asyncio.run(engine.handle(1, "一回网易云房间就是beautiful world", "u1", ts=100.0))
+        self.assertFalse(chat.replied, chat)
+        # 纯英文歌词照常接
+        ok = asyncio.run(engine.handle(2, "Beautiful world", "u1", ts=100.0))
+        self.assertTrue(ok.replied, ok)
+
     def test_short_chat_phrase_not_lyric(self):
         """闲聊短语不能因为「是某行里的一个分句」就被接（2026-12-01 线上）。
 
