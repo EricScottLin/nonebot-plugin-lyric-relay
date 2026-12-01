@@ -377,10 +377,23 @@ class TestEngine(unittest.TestCase):
         self.assertIn("晴天", rendered)
 
     def test_chat_ignored(self):
+        """日常闲聊不接：命中闲聊用语时在入口就 skip，不必等模型。"""
         engine, *_ = self.build({"今天": "CHAT"})
         out = asyncio.run(engine.handle(1, "今天食堂的菜好咸", "u1", ts=100.0))
         self.assertFalse(out.replied)
-        self.assertEqual(out.status, "chat")
+        self.assertEqual(out.status, "skip")
+
+    def test_chatty_short_phrase_vetoed(self):
+        """「今天天气不错」「that's so funny」这类：短语本身就是某首歌的歌词，
+        相似度分不出来，靠闲聊用语否决（2026-12-01 审计）。"""
+        self.assertTrue(gate.is_chatty("今天天气不错"))
+        self.assertTrue(gate.is_chatty("that's so funny"))
+        self.assertTrue(gate.is_chatty("希望人没事"))
+        # 歌词句子不受影响
+        self.assertFalse(gate.is_chatty("如果你不爱我"))
+        self.assertFalse(gate.is_chatty("从前从前有个人爱你很久"))
+        # 长句不否决（可能真是歌词里带了个口语词）
+        self.assertFalse(gate.is_chatty("今天我们食堂的菜真的特别特别咸啊我说"))
 
     def test_short_message_skipped_without_llm(self):
         engine, _, jd, _ = self.build({"": "LYRIC"})

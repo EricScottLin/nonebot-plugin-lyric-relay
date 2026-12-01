@@ -236,6 +236,11 @@ class RelayEngine:
         # 本身不参与判定：谁当「当前这条」由调用方决定（见 ``_handle_relay``）。
         if recent_fragments:
             self._seed(group_id, recent_fragments, now)
+        # 短句 + 明确闲聊用语 → 直接当聊天（「希望人没事」「今天天气不错」这类，
+        # 它们可能真是某首歌里的半句，靠相似度分不出来，只能靠用语本身）。
+        if gate.is_chatty(text):
+            self.stats["gated"] += 1
+            return Outcome(status="skip", reason="像日常聊天", elapsed=time.monotonic() - started)
         frag = self.add_fragment(group_id, text, user_id, now)
         # 连续接龙时，上一条（哪怕是别人发的）是定位「下一句」的关键上下文，
         # 所以窗口内允许跨用户拼接；平时只拼同一个人的连发。
