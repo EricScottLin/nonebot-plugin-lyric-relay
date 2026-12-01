@@ -704,6 +704,13 @@ class RelayEngine:
                     continue
                 return Hit(song=song, score=1.0, lines=lines, start=idx, end=idx, how="exact")
 
+        # 太短的一律不走内容搜索：「希望人没事」（5 字）这种闲聊，
+        # 曲库里「(reche)啊 希望人没事」整行里的分句正好等于它，
+        # 于是被当成歌词接出下一句，还是日文「ドキドキ」（2026-12-01 线上）。
+        # 这里的长度门槛和「整行精确命中」用同一个配置，保持口径一致。
+        if not frags or not self._long_enough(frags[-1]):
+            return None
+
         # b) 网易云按内容搜（最慢）+ 保守复核
         try:
             found = await self.library.netease_lyric_lookup(keyword, text_norm)

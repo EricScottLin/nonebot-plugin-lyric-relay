@@ -704,6 +704,24 @@ class TestRelayContinuation(unittest.TestCase):
         self.assertTrue(second.replied, second)
         self.assertEqual(second.hit.next_line, "也会紧张的慌了心神，")
 
+    def test_short_chat_phrase_not_lyric(self):
+        """闲聊短语不能因为「是某行里的一个分句」就被接（2026-12-01 线上）。
+
+        曲库里有一行「(reche)啊 希望人没事」，下一行是「ドキドキ」。
+        群友正常说话「希望人没事」只有 5 个字，低于 min_match_chars（默认 6），
+        不能走内容搜索。
+        """
+        lines = ["(reche)啊 希望人没事", "ドキドキ", "どういう感じ？"]
+        lib = FakeLibrary(
+            {"Zen mo Ban|reche": lines},
+            netease={"希望人没事": [library.Song(id="1", title="Zen mo Ban",
+                                                artist="reche", source="netease")]},
+        )
+        engine = relay.RelayEngine(make_config(lyric_relay_cooldown=0), lib,
+                                   FakeJudge({}, {}), state.RelayStore())
+        out = asyncio.run(engine.handle(1, "希望人没事", "u1", ts=100.0))
+        self.assertFalse(out.replied, out)
+
     def test_half_line_clause_matches(self):
         """只唱半句也要能定位到那一行（2026-11-30 线上《全是爱》）。
 

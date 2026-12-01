@@ -95,7 +95,12 @@ def clause_hits(text_norm: str, lines: list[str]) -> Optional[int]:
     for idx, line in enumerate(lines):
         for clause in _CLAUSE_SPLIT.split(line or ""):
             clause_norm = normalize(clause)
-            if len(clause_norm) >= 3 and text_norm in clause_norm:
+            if len(clause_norm) < 3 or text_norm not in clause_norm:
+                continue
+            # 输入只占分句的一小截时不认：分句里大半是别的内容，说明不是这半句。
+            # 例：「希望人没事」之于「(reche)啊 希望人没事」—— 那种行里混着
+            # 歌手口白/音译，短句撞上去就是误接。
+            if len(text_norm) / len(clause_norm) >= 0.5:
                 return idx
     return None
 
