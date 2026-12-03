@@ -32,6 +32,9 @@ class RelayState:
     last_sender: str = ""  # 上次被接的人（自己唱自己接就没意思了）
     replies: int = 0  # 这一轮接了几次
     recent: list[Song] = field(default_factory=list)  # 最近出现过的歌（新的在前）
+    evidence_song: Optional[Song] = None  # 连续命中指向的那首歌（共识）
+    evidence_count: int = 0  # 连续几句都指向它
+    evidence_at: float = 0.0  # 最近一次命中的时间（monotonic）
 
     def in_window(self, now: float, window: float) -> bool:
         """是否处在「连续接」窗口内。"""
@@ -74,6 +77,35 @@ class RelayStore:
 
     def in_window(self, group_id: int, now: float, window: float) -> bool:
         return self.get(group_id).in_window(now, window)
+
+    def note_evidence(self, group_id: int, song: Song, now: float, window: float) -> None:
+        """记一次「这句指向这首歌」。连续指向同一首才算数，换歌就重新数。"""
+        state = self.get(group_id)
+        same = state.evidence_song is not None and state.evidence_song.key == song.key
+        if same and (now - state.evidence_at) <= window:
+            state.evidence_count += 1
+        else:
+            state.evidence_song = song
+            state.evidence_count = 1
+        state.evidence_at = now
+
+    def locked_song(
+        self, group_id: int, now: float, window: float, min_count: int = 2
+    ) -> Optional[Song]:
+        """连续 >= min_count 句都指向同一首歌、且还在窗口内 → 锁定这首歌。
+
+        单句容易误触发（短句、常见短语），但**连着两句以上**都对上同一首歌，
+        基本可以确定群里在唱这首 —— 这时可以放宽门槛、也能消掉「同一句在
+        多首歌里」的歧义。
+        """
+        state = self.get(group_id)
+        if state.evidence_song is None:
+            return None
+        if state.evidence_count < min_count:
+            return None
+        if (now - state.evidence_at) > window:
+            return None
+        return state.evidence_song
 
     def pinned_song(self, group_id: int, now: float, ttl: float) -> Optional[Song]:
         state = self.get(group_id)

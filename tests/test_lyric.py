@@ -756,6 +756,54 @@ class TestRelayContinuation(unittest.TestCase):
         out = asyncio.run(engine.handle(1, "希望人没事", "u1", ts=100.0))
         self.assertFalse(out.replied, out)
 
+    def test_consensus_lock_after_two_lines(self):
+        """连续两句都指向同一首歌 → 认定正在唱这首，之后短句也接（2026-12-03 设计）。
+
+        单句短、常见短语容易误触发；但连着两句都对上同一首歌就很可信，
+        这时可以放宽门槛，短句只要对得上这首歌某一行就接。
+        """
+        lines = ["如果你不爱我 就把我的心还我", "如果你还爱我 就什么话都别说",
+                 "就跟我一路狂奔 就不要想太多", "痴情不是罪过 忘情不是洒脱",
+                 "简简单单的笨女人"]
+        def build():
+            lib = FakeLibrary(
+                {"全是爱|凤凰传奇": lines},
+                netease={q: [library.Song(id="1", title="全是爱", artist="凤凰传奇",
+                                          source="netease")]
+                         for q in ("如果你不爱我", "痴情不是罪过", "不要想太多")},
+            )
+            return relay.RelayEngine(
+                make_config(lyric_relay_cooldown=0, lyric_relay_relay_window=0), lib,
+                FakeJudge({}, {}), state.RelayStore())
+        # 没有共识时：短句「不要想太多」版式分不够，不接
+        fresh = build()
+        alone = asyncio.run(fresh.handle(1, "不要想太多", "u1", ts=100.0))
+        self.assertFalse(alone.replied, alone)
+        # 连着两句同歌 → 锁定 → 同样的短句接上
+        engine = build()
+        first = asyncio.run(engine.handle(1, "如果你不爱我", "u1", ts=100.0))
+        self.assertTrue(first.replied, first)
+        second = asyncio.run(engine.handle(1, "痴情不是罪过", "u2", ts=112.0))
+        self.assertTrue(second.replied, second)
+        third = asyncio.run(engine.handle(1, "不要想太多", "u3", ts=124.0))
+        self.assertTrue(third.replied, third)
+        self.assertEqual(third.hit.next_line, "痴情不是罪过 忘情不是洒脱")
+
+    def test_consensus_evidence_resets_on_other_song(self):
+        """共识只认「连续的同一首歌」：中间夹了别的歌就重新数。"""
+        store = state.RelayStore()
+        song_a = library.Song(id="a", title="A", artist="x")
+        song_b = library.Song(id="b", title="B", artist="y")
+        store.note_evidence(1, song_a, now=100.0, window=120)
+        self.assertIsNone(store.locked_song(1, 110.0, 120, 2))
+        store.note_evidence(1, song_a, now=110.0, window=120)
+        self.assertIsNotNone(store.locked_song(1, 120.0, 120, 2))
+        store.note_evidence(1, song_b, now=130.0, window=120)
+        self.assertIsNone(store.locked_song(1, 140.0, 120, 2))
+        # 超时也不再锁定
+        store.note_evidence(1, song_b, now=200.0, window=120)
+        self.assertIsNone(store.locked_song(1, 500.0, 120, 2))
+
     def test_half_line_clause_matches(self):
         """只唱半句也要能定位到那一行（2026-11-30 线上《全是爱》）。
 

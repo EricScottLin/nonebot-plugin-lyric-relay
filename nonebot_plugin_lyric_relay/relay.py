@@ -27,7 +27,7 @@ from .config import Config
 from .gate import Shape, analyze, route
 from .judge import LLMJudge, Verdict
 from .library import Library, Song
-from .search import Hit, SearchContext, best_window, exact_hits, find_in_songs, search
+from .search import Hit, SearchContext, best_window, clause_hits, exact_hits, find_in_songs, search
 from .state import RelayStore
 from .text import Fragment, build_candidates, clean_text, normalize
 
@@ -267,7 +267,20 @@ class RelayEngine:
             if decision == "skip":
                 continue
             scored.append((combo, shape, decision))
+        # 共识锁定：群里连着两句以上都指向同一首歌 → 认定正在唱这首。
+        # 这时短句（「不要想太多」）只要对得上这首歌某一行就接，不看版式分。
+        locked = self.store.locked_song(
+            group_id,
+            now,
+            float(self.config.lyric_relay_evidence_window),
+            int(self.config.lyric_relay_evidence_min),
+        )
         if not scored:
+            consensus = await self._consensus_match(
+                group_id, user_id, now, frag, locked, solo_shape, started
+            )
+            if consensus is not None:
+                return consensus
             self.stats["gated"] += 1
             return Outcome(status="skip", reason="版式不像歌词", elapsed=time.monotonic() - started)
 
@@ -313,6 +326,15 @@ class RelayEngine:
                                        shape=shape, hit=hit, verdict=None,
                                        elapsed=time.monotonic() - started)
                     return await self._replied(group_id, user_id, now, hit, None, shape, started)
+
+        # 2.2) 共识兜底：窗口内没接上（多半是短句被最短长度挡了），
+        #      但已经连续两句同歌 → 按这首歌再认一次。
+        if locked is not None:
+            consensus = await self._consensus_match(
+                group_id, user_id, now, frag, locked, solo_shape, started
+            )
+            if consensus is not None:
+                return consensus
 
         # 2.5) 免验证路径（**零 AI**）：只要没被版式判成"明显不像"，就先问曲库——
         #      「按内容搜歌 + 同名版本一致性校验」比问模型便宜得多（0.5~2 秒 vs 2~4 秒），
@@ -744,12 +766,43 @@ class RelayEngine:
             return None
         return Hit(song=song, score=min(1.0, score), lines=lines, start=start, end=end, how="content")
 
-    async def _match_in_song(self, song: Song, frags: list[Fragment]) -> Optional[Hit]:
+    async def _match_in_song(
+        self, song: Song, frags: list[Fragment], relaxed: bool = False
+    ) -> Optional[Hit]:
         ctx = SearchContext.build(frags, recent_song=song, allow_network=True)
         hit = await find_in_songs(self.library, [song], ctx, min_score=self._min_score)
-        if hit is not None and hit.score < self._min_score:
+        if hit is not None and hit.score >= self._min_score:
+            return hit
+        if not relaxed or not frags:
             return None
-        return hit
+        # 共识模式下放宽：短句只要是这首歌某一行的分句（>=4 字）就认。
+        # 只在「连续两句同歌」之后才会走到这里，所以不会把单句闲聊接成歌词。
+        lines = await self.library.ensure_lyrics(song)
+        if not lines:
+            return None
+        idx = clause_hits(frags[-1].norm, lines)
+        if idx is None or idx + 1 >= len(lines):
+            return None
+        return Hit(song=song, score=0.86, lines=lines, start=idx, end=idx, how="consensus")
+
+    async def _consensus_match(
+        self,
+        group_id: int,
+        user_id: str,
+        now: float,
+        frag: Fragment,
+        locked: Optional[Song],
+        shape: Shape,
+        started: float,
+    ) -> Optional[Outcome]:
+        """共识锁定下再试一次：短句只要是那首歌某行的分句就算。"""
+        if locked is None:
+            return None
+        hit = await self._match_in_song(locked, [frag], relaxed=True)
+        if hit is None:
+            return None
+        logger.debug(f"[lyric_relay] 共识锁定命中：{hit.song.label} 第 {hit.start + 1} 行")
+        return await self._replied(group_id, user_id, now, hit, None, shape, started)
 
     async def _replied(
         self,
@@ -761,6 +814,9 @@ class RelayEngine:
         shape: Shape,
         started: float,
     ) -> Outcome:
+        self.store.note_evidence(
+            group_id, hit.song, now, float(self.config.lyric_relay_evidence_window)
+        )
         self.store.mark_replied(group_id, hit.song, user_id, now, hit.next_line or "")
         self.store.get(group_id).last_hit_key = f"{hit.song.key}#{hit.end}"
         self.stats["replied"] += 1

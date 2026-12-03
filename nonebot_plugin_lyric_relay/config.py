@@ -71,6 +71,17 @@ class Config(BaseModel):
     lyric_relay_enabled: bool = Field(
         default=True, description="插件总开关（按群开关之外的总闸）"
     )
+    lyric_relay_evidence_window: int = Field(
+        default=120, ge=10, le=600,
+        description=(
+            "「共识锁定」窗口（秒）：群里连续几句话都指向同一首歌时，在这段时间内认定"
+            "正在唱这首，短句（>=4 字）只要对得上它的某一行就接。"
+        ),
+    )
+    lyric_relay_evidence_min: int = Field(
+        default=2, ge=2, le=5,
+        description="共识锁定需要连续命中几句（默认 2：连着两句同歌就认定）",
+    )
     lyric_relay_echo_emoji: bool = Field(
         default=True,
         description=(
