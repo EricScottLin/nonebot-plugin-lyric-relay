@@ -756,6 +756,22 @@ class TestRelayContinuation(unittest.TestCase):
         out = asyncio.run(engine.handle(1, "希望人没事", "u1", ts=100.0))
         self.assertFalse(out.replied, out)
 
+    def test_maimai_does_not_hijack_what_song(self):
+        """「是什么歌」优先级要高于 maimai 的 on_regex（2026-12-07 线上）。
+
+        maimai 插件注册了 `on_regex(r"(.+)是(?:什么|啥)歌$")`，默认优先级 1；
+        本插件的「是什么歌」必须排在它前面，否则「这是什么歌」会回查分图。
+        这里直接校验源码里的优先级数字，避免以后被顺手改回去。
+        """
+        import re as _re
+        src = (Path(__file__).resolve().parent.parent / "nonebot_plugin_lyric_relay" / "__init__.py").read_text()
+        m = _re.search(r"ask_what_song = on_regex\((.*?)\n\)", src, _re.S)
+        self.assertIsNotNone(m, "没找到 ask_what_song 注册")
+        prio = _re.search(r"priority=(\d+)", m.group(1))
+        self.assertIsNotNone(prio)
+        self.assertLess(int(prio.group(1)), 8, "「是什么歌」必须比 /什么歌 更早处理")
+        self.assertIn("block=True", m.group(1))
+
     def test_consensus_lock_after_two_lines(self):
         """连续两句都指向同一首歌 → 认定正在唱这首，之后短句也接（2026-12-03 设计）。
 

@@ -22,7 +22,7 @@ import time
 from typing import Optional
 
 import nonebot
-from nonebot import get_driver, get_plugin_config, on_command, on_message, require
+from nonebot import get_driver, get_plugin_config, on_command, on_message, on_regex, require
 from nonebot.adapters.onebot.v11 import Bot, GroupMessageEvent, Message, MessageEvent, MessageSegment
 from nonebot.log import logger
 from nonebot.params import CommandArg
@@ -357,6 +357,16 @@ lyric_cmd = on_command(
     "什么歌", aliases={"歌词", "查歌词", "这是啥歌", "这首歌是什么"}, priority=8, block=True
 )
 
+# 「XXX是什么歌」这种**不带斜杠**的问法优先级要高于别的插件：
+# maimai 插件注册了 on_regex(r"(.+)是(?:什么|啥)歌$")（默认优先级 1），
+# 会把「这是什么歌」抢走并回「您要找的是不是：<查分图>」（2026-12-07 线上）。
+# 正则限定在句尾，且要求前面有内容，避免误伤「这首是啥歌」以外的普通消息。
+ask_what_song = on_regex(
+    r"^\s*(?P<q>.{1,60}?)是(?:什么|啥)歌[？?]?\s*$",
+    priority=2,
+    block=True,
+)
+
 
 @lyric_cmd.handle()
 async def _handle_lyric(bot: Bot, event: MessageEvent, arg: Message = CommandArg()) -> None:
@@ -385,6 +395,52 @@ async def _handle_lyric(bot: Bot, event: MessageEvent, arg: Message = CommandArg
         logger.warning(f"[lyric_relay] /歌词 失败：{type(e).__name__} {e}")
         reply = "刚才查歌词出错了，稍后再试。"
     await lyric_cmd.finish(reply)
+
+
+@ask_what_song.handle()
+async def _handle_ask_what_song(bot: Bot, event: GroupMessageEvent) -> None:
+    """处理「XXX是什么歌」（不带斜杠）。
+
+    群友在这条消息里 @bot 且说的是**指代性的问法**（「这是什么歌」「刚才那首是什么歌」）时，
+    他要的是「bot 现在正在接的是哪首」—— 直接回当前接龙状态，不去曲库搜一个不存在的歌名。
+    """
+    if isinstance(event, GroupMessageEvent) and not _enabled(event.group_id):
+        return
+    match = re.match(r"^\s*(?P<q>.{1,60}?)是(?:什么|啥)歌[？?]?\s*$", event.get_plaintext())
+    subject = (match.group("q") if match else "").strip()
+    # 去掉「@bot」残留的称呼
+    subject = re.sub(r"^@\S*|^\S{1,12}[：:]\s*", "", subject).strip()
+
+    # 指代性问法：「这是什么歌」「刚才那首是啥歌」—— 问的是**正在接的那首**，
+    # 不是要拿「这」去曲库搜（那样只会回「没找到」）。
+    if _is_referential(subject):
+        state = engine.store.get(event.group_id)
+        if state.song is None:
+            await ask_what_song.finish(
+                "现在没在接哪首歌。发一句歌词我就开始接，想知道某句是哪首可以发「<歌词>是什么歌」。",
+                reply_message=True,
+            )
+        await ask_what_song.finish(
+            f"现在正在接的是《{state.song.label}》。", reply_message=True
+        )
+
+    await ask_what_song.finish(await _query(subject), reply_message=True)
+
+
+# 指代性问法的主语：「这是什么歌」「刚才那首是啥歌」里的「这」「刚才那首」
+_REFERENTIAL = (
+    "这", "这个", "那个", "这首", "那首", "这一句", "那一句", "这句", "那句",
+    "刚才", "刚刚", "上一句", "刚才那句", "上面那句", "现在", "现在这首",
+    "这是什么歌", "这是啥歌",
+)
+
+
+def _is_referential(subject: str) -> bool:
+    """这个主语是不是在指「当前正在接的那首歌」。"""
+    body = (subject or "").strip(" 　的是，。！？!?")
+    if not body:
+        return True  # 「是什么歌？」—— 没给主语，就是在问正在接的
+    return any(word in body for word in _REFERENTIAL) and len(body) <= 10
 
 
 def _split_title_and_fragment(raw: str) -> tuple[str, str]:
