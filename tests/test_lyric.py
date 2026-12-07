@@ -40,10 +40,14 @@ _quiet = types.SimpleNamespace(
     exception=lambda *a, **k: None,
 )
 # 依赖可能真的装了（开发机），也可能没有（最小环境）；缺的直接打桩
+#
+# 注意：CI 上 `pip install -e .` 会装上 nonebot2，但**没装适配器/没跑 nonebot.init()**，
+# 此时 `import nonebot` 成功、`from nonebot import get_plugin_config` 却失败
+# （2026-12-07 CI 全红就是这个原因）。所以这里按**需要的符号**判断，而不是只判断包在不在。
 try:  # pragma: no cover
-    import nonebot  # noqa: F401
+    from nonebot import get_plugin_config  # noqa: F401
 except ImportError:  # pragma: no cover
-    _stub("nonebot")
+    _nn = _stub("nonebot", get_plugin_config=lambda cls: cls())
     _stub("nonebot.log", logger=_quiet)
 try:  # pragma: no cover
     import httpx  # noqa: F401
@@ -306,6 +310,11 @@ class TestSearch(unittest.TestCase):
         ]})
         frag = text.Fragment(text="从前从前有个人爱你很久", norm=text.normalize("从前从前有个人爱你很久"), user_id="1", ts=0)
         hit = asyncio.run(search.search(lib, search.SearchContext.build([frag]), min_score=0.82))
+        if not text.to_simplified_available():
+            # 没装 opencc 时繁简互转做不到，能力退化为「只认简体原文」——
+            # 这是可选依赖缺失（CI 就是这样），不是回归，不能让 CI 变红。
+            self.assertIsNone(hit)
+            return
         self.assertIsNotNone(hit)
         self.assertIn("拜拜", hit.next_line)
 
