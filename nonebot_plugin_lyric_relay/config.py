@@ -18,11 +18,11 @@
     lyric_relay_timeout_seconds=6
     lyric_relay_max_song_lines=400
 
-    # 判定（默认复用 qqbot_ai 的模型配置）
+    # 模型确认（可选，默认关闭）
     lyric_relay_use_llm=true             # 关掉则只用本地版式判断
-    lyric_relay_llm_api_base=            # 留空 = 沿用 qqbot_ai_api_base
-    lyric_relay_llm_api_key=             # 留空 = 沿用 qqbot_ai_api_key
-    lyric_relay_llm_model=               # 留空 = 沿用 qqbot_ai_model
+    lyric_relay_llm_api_base=            # 留空 = 读通用 LLM_API_BASE
+    lyric_relay_llm_api_key=             # 留空 = 读通用 LLM_API_KEY
+    lyric_relay_llm_model=               # 留空 = 读通用 LLM_MODEL
     lyric_relay_llm_timeout_seconds=15
     lyric_relay_llm_max_input_chars=200
     lyric_relay_llm_min_chars=5
@@ -167,9 +167,9 @@ class Config(BaseModel):
         default=0.3, ge=0.0, le=1.0,
         description="本地版式分低于该值且免验证路径也没找到证据时是否问模型；0 = 永不问",
     )
-    lyric_relay_llm_api_base: str = Field(default="", description="模型接口；留空沿用 qqbot_ai")
-    lyric_relay_llm_api_key: str = Field(default="", description="模型 Key；留空沿用 qqbot_ai")
-    lyric_relay_llm_model: str = Field(default="", description="模型名；留空沿用 qqbot_ai")
+    lyric_relay_llm_api_base: str = Field(default="", description="模型接口；留空读通用 LLM_API_BASE")
+    lyric_relay_llm_api_key: str = Field(default="", description="模型 Key；留空读通用 LLM_API_KEY")
+    lyric_relay_llm_model: str = Field(default="", description="模型名；留空读通用 LLM_MODEL")
     lyric_relay_llm_timeout_seconds: float = Field(
         default=15.0, ge=3.0, le=120.0, description="模型请求超时（秒）"
     )

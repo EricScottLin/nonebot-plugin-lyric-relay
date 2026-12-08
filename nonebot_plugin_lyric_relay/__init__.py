@@ -63,7 +63,7 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def _ai_value(name: str) -> str:
-    """取 qqbot_ai 的同名配置（插件未加载或没配就用空串）。"""
+    """读可选的通用模型配置（llm_api_base / llm_api_key / llm_model）。"""
     try:
         return str(getattr(get_driver().config, name, "") or "")
     except Exception:  # noqa: BLE001
@@ -84,9 +84,9 @@ index_store = IndexStore(DATA_DIR / "library.json")
 index_store.load_into(library.index)
 
 judge = LLMJudge(
-    api_base=plugin_config.lyric_relay_llm_api_base or _ai_value("qqbot_ai_api_base"),
-    api_key=plugin_config.lyric_relay_llm_api_key or _ai_value("qqbot_ai_api_key"),
-    model=plugin_config.lyric_relay_llm_model or _ai_value("qqbot_ai_model"),
+    api_base=plugin_config.lyric_relay_llm_api_base or _ai_value("llm_api_base"),
+    api_key=plugin_config.lyric_relay_llm_api_key or _ai_value("llm_api_key"),
+    model=plugin_config.lyric_relay_llm_model or _ai_value("llm_model"),
     timeout=plugin_config.lyric_relay_llm_timeout_seconds,
     max_tokens=plugin_config.lyric_relay_llm_max_tokens,
     batch_size=plugin_config.lyric_relay_llm_batch_size,
@@ -136,6 +136,43 @@ def _enabled(group_id: int) -> bool:
     return plugin_config.lyric_relay_enabled and features.is_enabled(group_id)
 
 
+# 「唱个 XXX」点歌：只认这条句式，别让接龙逻辑把它当成歌词。
+#
+# 注意前缀要容忍 @ 段：NoneBot 的 RegexRule 在 `str(event.get_message())` 上
+# 做 re.search，而 Message.__str__ 用的是 **CQ 码**，@bot 时是
+# `[CQ:at,qq=<bot>] 唱个 晴天`（不是 `[at:...]`，也不是纯文本）。
+_SING_PREFIX = r"(?:\[CQ:at[^\]]*\]\s*|\[at:[^\]]*\]\s*|@\S*\s*)*"
+_SING_RE = (
+    r"^" + _SING_PREFIX
+    + r"(?:唱(?:个|一首|首|一下)|来(?:个|一首|首)|放(?:个|一首|首))\s*(?P<name>[^\[\]]{1,40}?)\s*[？?]?\s*$"
+)
+
+
+def _looks_like_sing(text: str) -> bool:
+    return bool(re.match(_SING_RE, text or ""))
+
+
+def _sing_target(event: MessageEvent) -> str:
+    """从一条消息里取出「唱个 XXX」的 XXX（不是点歌句式返回空串）。
+
+    @bot 在 OneBot v11 里是独立的 at 段：纯文本可能剩下「 唱个 XXX」，
+    也可能把 @ 拼进去。两条路都试，再统一去掉开头的 @ 残渣。
+    """
+    texts = [event.get_plaintext().strip()]
+    try:
+        texts.append(_text_of(event))
+    except Exception:  # noqa: BLE001 —— 取不到就只用纯文本
+        pass
+    for text in texts:
+        if not text:
+            continue
+        stripped = re.sub(r"^(?:@\S*\s*)+", "", text).strip()
+        match = re.match(_SING_RE, stripped or text)
+        if match:
+            return re.sub(r"[《》「」\"']", "", match.group("name")).strip()
+    return ""
+
+
 # ---------------------------------------------------------------- 自然触发
 async def _relay_rule(event: GroupMessageEvent) -> bool:
     """只处理：本群已开启 + 纯文本 + 不像命令 + 不是噪音 + 不是在 @ 别人。"""
@@ -145,6 +182,8 @@ async def _relay_rule(event: GroupMessageEvent) -> bool:
         return False
     if _mentions_others(event):
         return False
+    if _sing_target(event):
+        return False  # 交给 sing_cmd
     return True
 
 
@@ -361,8 +400,12 @@ lyric_cmd = on_command(
 # maimai 插件注册了 on_regex(r"(.+)是(?:什么|啥)歌$")（默认优先级 1），
 # 会把「这是什么歌」抢走并回「您要找的是不是：<查分图>」（2026-12-07 线上）。
 # 正则限定在句尾，且要求前面有内容，避免误伤「这首是啥歌」以外的普通消息。
+# 「XXX是什么歌」以及**裸问**「什么歌」「这什么歌」。
+# 裸问必须也在这里拦：否则会落到 /什么歌 命令（priority=8）回一段用法说明，
+# 而群友要的是「刚才接的那首是什么歌」（2026-12-07 线上）。
+_ASK_PREFIX = r"(?:\[CQ:at[^\]]*\]\s*|\[at:[^\]]*\]\s*|@\S*\s*)*"
 ask_what_song = on_regex(
-    r"^\s*(?P<q>.{1,60}?)是(?:什么|啥)歌[？?]?\s*$",
+    r"^\s*" + _ASK_PREFIX + r"(?:(?P<q>.{1,60}?)是(?:什么|啥)歌|(?P<bare>(?:这|那)?(?:个|首)?(?:是)?(?:什么|啥)歌))[？?]?\s*$",
     priority=2,
     block=True,
 )
@@ -406,25 +449,44 @@ async def _handle_ask_what_song(bot: Bot, event: GroupMessageEvent) -> None:
     """
     if isinstance(event, GroupMessageEvent) and not _enabled(event.group_id):
         return
-    match = re.match(r"^\s*(?P<q>.{1,60}?)是(?:什么|啥)歌[？?]?\s*$", event.get_plaintext())
-    subject = (match.group("q") if match else "").strip()
-    # 去掉「@bot」残留的称呼
-    subject = re.sub(r"^@\S*|^\S{1,12}[：:]\s*", "", subject).strip()
+    text = re.sub(r"^(?:\[CQ:at[^\]]*\]|@\S*)\s*", "", event.get_plaintext()).strip()
+    match = re.match(
+        r"^(?:(?P<q>.{1,60}?)是(?:什么|啥)歌|(?P<bare>(?:这|那)?(?:个|首)?(?:是)?(?:什么|啥)歌))[？?]?\s*$",
+        text,
+    )
+    subject = (match.group("q") if match and match.group("q") else "").strip()
+    bare = bool(match and match.group("bare"))
+    subject = re.sub(r"^\S{1,12}[：:]\s*", "", subject).strip()
 
-    # 指代性问法：「这是什么歌」「刚才那首是啥歌」—— 问的是**正在接的那首**，
-    # 不是要拿「这」去曲库搜（那样只会回「没找到」）。
-    if _is_referential(subject):
+    # 裸问（「什么歌」「这什么歌」）或指代性问法（「这是什么歌」）：问的是
+    # **正在接的那首**，直接报当前歌 + 刚接的那句做溯源。
+    if bare or _is_referential(subject):
         state = engine.store.get(event.group_id)
         if state.song is None:
             await ask_what_song.finish(
-                "现在没在接哪首歌。发一句歌词我就开始接，想知道某句是哪首可以发「<歌词>是什么歌」。",
+                "现在没在接哪首歌。发一句歌词我就开始接，"
+                "想知道某句是哪首可以发「<歌词>是什么歌」。",
                 reply_message=True,
             )
-        await ask_what_song.finish(
-            f"现在正在接的是《{state.song.label}》。", reply_message=True
-        )
+        await ask_what_song.finish(_current_song_line(event.group_id, state.song), reply_message=True)
 
     await ask_what_song.finish(await _query(subject), reply_message=True)
+
+
+def _current_song_line(group_id: int, song) -> str:
+    """正在接的歌 + 刚接的那句（溯源用）。
+
+    群友问「什么歌」是想知道刚才那句歌词出自哪首，光给歌名不够 ——
+    把**上一句回的内容**一并列出来，一眼就能对上。
+    """
+    state = engine.store.get(group_id)
+    parts = [f"🎵 《{clean_display_title(song.title)}》- {song.artist}"
+             if song.artist else f"🎵 《{clean_display_title(song.title)}》"]
+    last = (getattr(state, "last_reply_text", "") or "").strip()
+    if last:
+        parts.append(f"上一句接的是：「{last[:60]}」")
+    parts.append("想换一首直接发那首歌的歌词，或者发「唱个 歌名」。")
+    return "\n".join(parts)
 
 
 # 指代性问法的主语：「这是什么歌」「刚才那首是啥歌」里的「这」「刚才那首」
@@ -433,6 +495,42 @@ _REFERENTIAL = (
     "刚才", "刚刚", "上一句", "刚才那句", "上面那句", "现在", "现在这首",
     "这是什么歌", "这是啥歌",
 )
+
+
+# 「唱个 XXX」「唱一首 XXX」「来一首 XXX」：点歌接龙。
+# 群友最常 @机器人 说这句话，所以既要认带 @ 的，也要认不带斜杠的。
+sing_cmd = on_regex(_SING_RE, priority=2, block=True)
+
+
+@sing_cmd.handle()
+async def _handle_sing(bot: Bot, event: GroupMessageEvent) -> None:
+    """点歌：从这首歌的第一句开始接（之后正常对唱）。
+
+    注意：群里「@bot 唱个 XX」时，OneBot 会把 @ 做成单独的消息段，
+    `event.get_plaintext()` 只剩「 唱个 XX」，但**有些协议端会把 @ 也拼进纯文本**，
+    所以这里两路都试：先按纯文本，再按「去掉 at 段后的文本」。
+    """
+    if not _enabled(event.group_id):
+        await sing_cmd.finish("本群没开歌词接龙，找群管发「/开启 歌词」。", reply_message=True)
+    name = _sing_target(event)
+    if not name:
+        await sing_cmd.finish("想听哪首？例如：唱个 晴天", reply_message=True)
+
+    song = await library.find_by_name(name)
+    if song is None:
+        await sing_cmd.finish(
+            f"曲库里没找到「{name}」，换个歌名试试。", reply_message=True
+        )
+    lines = await library.ensure_lyrics(song)
+    if not lines:
+        await sing_cmd.finish(f"《{song.title}》的歌词没查到，换一首吧。", reply_message=True)
+
+    first = next((line for line in lines if line.strip()), "")
+    if not first:
+        await sing_cmd.finish(f"《{song.title}》的歌词是空的，换一首吧。", reply_message=True)
+    # 从第一句开始：把歌设为「正在接」，之后群友接着唱就顺着往下接
+    engine.store.set_song(event.group_id, song)
+    await sing_cmd.finish(first, reply_message=True)
 
 
 def _is_referential(subject: str) -> bool:

@@ -27,7 +27,7 @@ from nonebot.log import logger
 
 from .text import normalize, normalize_variants, to_simplified
 
-LRCLIB_UA = "qqbot-lyric/1.0 (QQ group lyric relay bot)"
+LRCLIB_UA = "nonebot-plugin-lyric-relay/0.1 (QQ group lyric relay bot)"
 NETEASE_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
@@ -405,6 +405,44 @@ class LineIndex:
         self._display: dict[str, list[str]] = {}  # song.key -> 原始展示行（保留空格）
         self._meta: dict[str, Song] = {}
 
+    def find_by_title(self, keyword: str, limit: int = 3) -> list[Song]:
+        """在**已索引**的歌里按歌名找（零网络）。
+
+        「唱个灭霸全家福」这种点歌：歌早就因为接龙进过索引，
+        但 lrclib 搜不到（歌在网易云），联网搜只会白跑。
+        这里按「歌名包含关键词 / 相似度足够高」在本地匹配。
+        """
+        from difflib import SequenceMatcher
+
+        from .text import normalize
+
+        needle = normalize(keyword)
+        if len(needle) < 2:
+            return []
+        exact: list[Song] = []
+        loose: list[tuple[float, Song]] = []
+        for song in self._meta.values():
+            title = normalize(song.title)
+            if not title:
+                continue
+            if title == needle:
+                exact.append(song)
+            elif needle in title:
+                loose.append((0.95, song))
+            else:
+                ratio = SequenceMatcher(None, needle, title).ratio()
+                if ratio >= 0.6:
+                    loose.append((ratio, song))
+        loose.sort(key=lambda x: -x[0])
+        out: list[Song] = []
+        seen: set[str] = set()
+        for song in exact + [s for _, s in loose]:
+            if song.key in seen:
+                continue
+            seen.add(song.key)
+            out.append(song)
+        return out[:limit]
+
     def __len__(self) -> int:
         return len(self._index)
 
@@ -746,10 +784,17 @@ class Library:
         return best_title
 
     async def find_by_name(self, title: str, artist: str = "") -> Optional[Song]:
-        """按歌名（+歌手）找一首**带歌词**的歌。"""
+        """按歌名（+歌手）找一首**带歌词**的歌。
+
+        顺序：本地索引（之前接过这首歌 → 零网络）→ lrclib → 网易云。
+        """
         title = clean_title(title)
         if not title:
             return None
+        # 0) 已索引的歌（零网络）：点歌「唱个 XXX」多半就是群里之前接过的歌
+        for song in self.index.find_by_title(title):
+            if self.index.lines_of(song):
+                return song
         queries = [f"{title} {artist}".strip(), title]
         for q in queries:
             for song in await self.search_songs(q):
@@ -758,6 +803,15 @@ class Library:
                 lines = await self.ensure_lyrics(song)
                 if lines:
                     return song
+        # 3) 网易云按歌名搜（lrclib 没收录的歌，比如网易云独占/翻唱）
+        for q in queries:
+            try:
+                for song in await self.netease_title_candidates(q):
+                    lines = await self.ensure_lyrics(song)
+                    if lines:
+                        return song
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"[lyric_relay] 网易云歌名搜索失败 {q!r}：{e}")
         return None
 
 

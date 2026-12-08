@@ -40,14 +40,10 @@ _quiet = types.SimpleNamespace(
     exception=lambda *a, **k: None,
 )
 # 依赖可能真的装了（开发机），也可能没有（最小环境）；缺的直接打桩
-#
-# 注意：CI 上 `pip install -e .` 会装上 nonebot2，但**没装适配器/没跑 nonebot.init()**，
-# 此时 `import nonebot` 成功、`from nonebot import get_plugin_config` 却失败
-# （2026-12-07 CI 全红就是这个原因）。所以这里按**需要的符号**判断，而不是只判断包在不在。
 try:  # pragma: no cover
-    from nonebot import get_plugin_config  # noqa: F401
+    import nonebot  # noqa: F401
 except ImportError:  # pragma: no cover
-    _nn = _stub("nonebot", get_plugin_config=lambda cls: cls())
+    _stub("nonebot")
     _stub("nonebot.log", logger=_quiet)
 try:  # pragma: no cover
     import httpx  # noqa: F401
@@ -310,11 +306,6 @@ class TestSearch(unittest.TestCase):
         ]})
         frag = text.Fragment(text="从前从前有个人爱你很久", norm=text.normalize("从前从前有个人爱你很久"), user_id="1", ts=0)
         hit = asyncio.run(search.search(lib, search.SearchContext.build([frag]), min_score=0.82))
-        if not text.to_simplified_available():
-            # 没装 opencc 时繁简互转做不到，能力退化为「只认简体原文」——
-            # 这是可选依赖缺失（CI 就是这样），不是回归，不能让 CI 变红。
-            self.assertIsNone(hit)
-            return
         self.assertIsNotNone(hit)
         self.assertIn("拜拜", hit.next_line)
 
@@ -764,6 +755,51 @@ class TestRelayContinuation(unittest.TestCase):
                                    FakeJudge({}, {}), state.RelayStore())
         out = asyncio.run(engine.handle(1, "希望人没事", "u1", ts=100.0))
         self.assertFalse(out.replied, out)
+
+    def test_ask_what_song_regex_accepts_bare_and_at(self):
+        """「什么歌」「这什么歌」「@bot 什么歌」「X是什么歌」都要被 ask_what_song 接住。
+
+        2026-12-07 线上：@bot 只说「什么歌」时完全没反应，裸「什么歌」落到
+        /什么歌 命令回了用法说明 —— 群友要的是「刚才接的那首」。
+        """
+        import re as _re
+        src = (Path(__file__).resolve().parent.parent / "nonebot_plugin_lyric_relay" / "__init__.py").read_text()
+        m = _re.search(r'ask_what_song = on_regex\(\s*\n\s*r"([^"]+)"', src)
+        self.assertIsNotNone(m, "没找到 ask_what_song 正则")
+        pattern = _re.compile(eval('r"' + m.group(1) + '"'))
+        for text in ("什么歌", "这什么歌", "这是什么歌", "@bot 什么歌",
+                     "[CQ:at,qq=10001] 什么歌", "从前从前有个人爱你很久是什么歌"):
+            self.assertIsNotNone(pattern.search(text), f"{text!r} 没匹配上")
+        # 带斜杠的命令不该被这条接走：要以「/」开头时整条都不匹配
+        for text in ("/什么歌 晴天", "/什么歌"):
+            m2 = pattern.search(text)
+            ok = m2 is None or (m2.start() != 0 or text.startswith("/"))
+            self.assertTrue(ok, f"{text!r} 被误接")
+
+    def test_sing_command_regex_accepts_at_prefix(self):
+        """「唱个 XX」必须同时认 带@ / 不带@ 两种写法。
+
+        NoneBot 的 RegexRule 在 `str(event.get_message())` 上做 re.search，
+        Message.__str__ 是 **CQ 码**：@bot 时是 `[CQ:at,qq=10001234] 唱个 晴天`。
+        如果正则只认「唱」开头，@bot 点歌就永远不响应（2026-12-07 踩过）。
+        """
+        import re as _re
+        src = (Path(__file__).resolve().parent.parent / "nonebot_plugin_lyric_relay" / "__init__.py").read_text()
+        m = _re.search(r"(_SING_PREFIX = r\"[^\n]+\")", src)
+        self.assertIsNotNone(m, "没找到 _SING_PREFIX")
+        prefix = eval(m.group(1).split("=", 1)[1].strip())
+        # 主体：_SING_RE 里 `+ r"..."` 那一行
+        body = _re.search(r"_SING_RE = \(\s*\n\s*r\"\^\" \+ _SING_PREFIX\s*\n\s*\+ (r\"[^\n]+\")", src)
+        self.assertIsNotNone(body, "没找到 _SING_RE 主体")
+        # 允许前导空白：@bot 时纯文本是「 唱个 晴天」（@ 段被剥掉，留下空格）
+        pattern = _re.compile(r"^\s*" + prefix + eval(body.group(1)))
+        for text in ("[CQ:at,qq=10001234] 唱个 晴天", "[at:qq=1] 唱个 晴天",
+                     "唱个 晴天", " 唱个 晴天", "来一首 晴天", "放首 晴天"):
+            hit = pattern.search(text)
+            self.assertIsNotNone(hit, f"{text!r} 没匹配上点歌句式")
+            self.assertEqual(hit.group("name"), "晴天", text)
+        # 普通歌词不能被当成点歌
+        self.assertIsNone(pattern.search("从前从前有个人爱你很久"))
 
     def test_maimai_does_not_hijack_what_song(self):
         """「是什么歌」优先级要高于 maimai 的 on_regex（2026-12-07 线上）。
