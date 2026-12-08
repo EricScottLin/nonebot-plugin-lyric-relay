@@ -40,10 +40,13 @@ _quiet = types.SimpleNamespace(
     exception=lambda *a, **k: None,
 )
 # 依赖可能真的装了（开发机），也可能没有（最小环境）；缺的直接打桩
+# 注意：CI 上 `pip install -e .` 会装上 nonebot2，但没跑 nonebot.init()，
+# 此时 `import nonebot` 成功、`from nonebot import get_plugin_config` 却失败。
+# 所以按**需要的符号**判断，而不是只判断包在不在（2026-12-07 CI 全红就是这个）。
 try:  # pragma: no cover
-    import nonebot  # noqa: F401
+    from nonebot import get_plugin_config  # noqa: F401
 except ImportError:  # pragma: no cover
-    _stub("nonebot")
+    _stub("nonebot", get_plugin_config=lambda cls: cls())
     _stub("nonebot.log", logger=_quiet)
 try:  # pragma: no cover
     import httpx  # noqa: F401
