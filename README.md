@@ -97,6 +97,15 @@ cp -r lyric-relay-src/nonebot_plugin_lyric_relay .
 
 手动方式不会自动安装依赖，请自行安装 `pyproject.toml` 里列出的依赖：`nonebot2`、`nonebot-adapter-onebot`、`nonebot-plugin-localstore`、`httpx`、`pypinyin`。用 `nb` 创建的项目会自动加载 `plugins/` 目录下的插件，也可以把插件名写进 `pyproject.toml` 的 `[tool.nonebot]` 配置。
 
+### 可选依赖
+
+```bash
+pip install nonebot-plugin-lyric-relay[scheduler]   # 定时清理与定时落盘
+pip install nonebot-plugin-lyric-relay[zh]          # 更精确的繁简转换（opencc）
+```
+
+都不装也能正常使用：不装 scheduler 时只在退出时保存一次索引。
+
 ### 最小配置
 
 默认配置就能跑：不写任何配置也不会调用模型、不需要 API Key。下面几项就是默认值，写出来只是为了说明清楚：

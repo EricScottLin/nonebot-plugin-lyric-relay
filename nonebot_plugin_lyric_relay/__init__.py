@@ -663,8 +663,16 @@ async def _shutdown() -> None:
 
 
 # ---------------------------------------------------------------- 定时任务
-try:
-    from nonebot_plugin_apscheduler import scheduler
+# 按 NoneBot 规范用 require 声明依赖：插件被 require 时会自动加载并做版本校验。
+# 装了 nonebot-plugin-apscheduler 才启用定时清理/落盘；没装时插件仍可正常使用，
+# 只是不会自动落盘（退出时仍会保存一次）。
+def _setup_scheduler() -> None:
+    try:
+        require("nonebot_plugin_apscheduler")
+        from nonebot_plugin_apscheduler import scheduler
+    except Exception as e:  # noqa: BLE001 —— 没有 apscheduler 也能工作
+        logger.debug(f"[lyric_relay] 未安装 nonebot-plugin-apscheduler，不启用定时任务：{e}")
+        return
 
     @scheduler.scheduled_job("interval", minutes=5, id="lyric_relay_cleanup")
     async def _cleanup() -> None:
@@ -674,5 +682,6 @@ try:
     async def _periodic_save() -> None:
         if library.index.song_count:
             _save_index()
-except Exception as e:  # noqa: BLE001 —— 没有 apscheduler 也能工作，只是不自动落盘
-    logger.debug(f"[lyric_relay] 定时任务未启用：{e}")
+
+
+_setup_scheduler()
