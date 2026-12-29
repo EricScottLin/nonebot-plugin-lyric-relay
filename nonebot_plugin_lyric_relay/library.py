@@ -110,11 +110,22 @@ class Song:
         )
 
 
+# LRC 时间戳：既可能在行首（标准格式），也可能**夹在字与字之间**
+# （逐字时间戳，「<00:00.000>青<00:00.366>花…」，常见于网易云）。
+# 时间戳可能是 [00:12.34]、[ar:歌手] 这种方括号，也可能是 <00:00.366> 这种尖括号
+_LRC_TAG_RE = re.compile(r"\[[^\]]*\]|<[^>]*>")
+
+
 def parse_lrc(text: str) -> list[str]:
-    """LRC → 纯歌词行（去时间戳、去空行、去制作信息、繁体转简体）。"""
+    """LRC → 纯歌词行（去时间戳、去空行、去制作信息、繁体转简体）。
+
+    时间戳要去**所有位置**，不能只去行首：逐字时间戳的歌词
+    （`<00:00.000>青<00:00.366>花<00:00.732>瓷`）只去行首会留下一串
+    `<00:00.366>花…`，点歌时会被当成"第一句歌词"念出来（2026-12-29 实测）。
+    """
     lines: list[str] = []
     for raw in (text or "").splitlines():
-        line = re.sub(r"^\[[^\]]*\]", "", raw).strip()
+        line = _LRC_TAG_RE.sub("", raw).strip()
         if not line or is_credit_line(line):
             continue
         lines.append(to_simplified(line))

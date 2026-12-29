@@ -298,6 +298,16 @@ class TestSearch(unittest.TestCase):
         self.assertEqual(hit.song.title, "小幸运")
         self.assertEqual(hit.next_line, "我听见远方下课钟声响起")
 
+    def test_inline_lrc_timestamps_stripped(self):
+        """逐字时间戳（青花瓷那种）要去干净，否则会被当歌词念出来（2026-12-29）。"""
+        from nonebot_plugin_lyric_relay.library import parse_lrc
+
+        word_ts = ("<00:00.000>青<00:00.366>花<00:00.732>瓷 <00:01.098>- "
+                   "<00:01.464>周<00:01.830>杰<00:02.196>伦")
+        std = "[00:12.34]故事的小黄花\n[ar:周杰伦]"
+        self.assertEqual(parse_lrc(word_ts), ["青花瓷 - 周杰伦"])
+        self.assertEqual(parse_lrc(std), ["故事的小黄花"])
+
     def test_traditional_lyrics_match_simplified_input(self):
         """lrclib 的歌词多是繁体，群友打简体也要能接（繁简互通）。"""
         class TradLibrary(FakeLibrary):
